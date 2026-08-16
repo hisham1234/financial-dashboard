@@ -232,6 +232,8 @@ export function saveStandardBalanceEdit(app) {
     const value = parseFloat(document.getElementById('standardBalanceEditValue').value);
     if (!isNaN(value) && app._editingStandardAccount) {
         app.data[app.month][app._editingStandardAccount].balance = value;
+        // mark this month's balance as manually set so carry-forward doesn't overwrite it
+        app.data[app.month][app._editingStandardAccount]._manual = true;
         app.render();
         app.msg(`✅ Initial balance updated: ¥${app.fmt(value)}`);
         app.saveData();

@@ -203,7 +203,10 @@ export function updateDependentMonths(data, customAccounts = []) {
         // Standard accounts
         ['slsenfin', 'rakuten', 'medfun'].forEach(acc => {
             if (curData[acc] && nextData[acc]) {
-                nextData[acc].balance = calculateStandardBalance(data, cur, acc);
+                // don't overwrite if user manually set the starting balance for the next month
+                if (!nextData[acc]._manual) {
+                    nextData[acc].balance = calculateStandardBalance(data, cur, acc);
+                }
             }
         });
 
