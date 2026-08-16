@@ -45,7 +45,9 @@ export function renderYucho(app) {
             <td>¥${app.fmt(add)}</td>
             <td>¥${app.fmt(exp)}</td>
             <td style="color:${net >= 0 ? '#43e97b' : '#f5576c'}">¥${app.fmt(net)}</td>
-            <td style="font-weight:bold;">¥${app.fmt(current)}</td>
+            <td style="font-weight:bold;">
+                <span style="cursor:help;" onmouseenter="showYuchoFundHistory(event,${i})" onmousemove="moveYuchoFundHistory(event)">¥${app.fmt(current)}</span>
+            </td>
             <td><button class="btn btn-delete btn-small" onclick="app.deleteFund(${i})">🗑️</button></td>
         </tr>`;
     });
@@ -173,6 +175,134 @@ export function renderYucho(app) {
 
     document.getElementById('content').innerHTML = html;
 }
+
+// ── Tooltip for fund history (hover) ─────────────────────────
+window.showYuchoFundHistory = function(e, fundIdx) {
+    const app = window.app;
+    if (!app) return;
+    const months = Object.keys(app.data).sort();
+    const entries = [];
+    let initialFound = false;
+
+    months.forEach(mo => {
+        const y = app.data[mo]?.yucho;
+        if (!y) return;
+
+        // initial balance (first month where fund exists and has balance)
+        const f = y.funds?.[fundIdx];
+        if (f && !initialFound && f.balance) {
+            entries.push({ date: mo, type: 'Initial Balance', amount: f.balance, desc: '' });
+            initialFound = true;
+        }
+
+        y.additions?.forEach(a => { if (a.fundIdx === fundIdx) entries.push({ date: a.date, type: 'Deposit', amount: a.amount, desc: a.source || a.fundName || '' }); });
+        y.transfers?.forEach(t => { if (t.fundIdx === fundIdx) entries.push({ date: t.date, type: t.type === 'in' ? 'Transfer In' : 'Transfer Out', amount: t.amount, desc: t.desc || (t.type === 'in' ? (t.fromAccount || '') : (t.toAccount || '')) }); });
+        y.expenses?.forEach(x => { if (x.fundIdx === fundIdx) entries.push({ date: x.date, type: 'Expense', amount: x.amount, desc: x.desc || '' }); });
+    });
+
+    // sort ascending for cumulative calculation (oldest -> newest)
+    entries.sort((a, b) => a.date.localeCompare(b.date));
+
+    // compute running cumulative balance after each entry
+    let cum = 0;
+    entries.forEach((en, idx) => {
+        if (en.type === 'Initial Balance') {
+            cum = en.amount;
+            en.cumulative = cum;
+            en.delta = en.amount;
+        } else if (en.type === 'Deposit' || en.type === 'Transfer In') {
+            cum += en.amount;
+            en.delta = en.amount;
+            en.cumulative = cum;
+        } else if (en.type === 'Expense' || en.type === 'Transfer Out') {
+            cum -= en.amount;
+            en.delta = -en.amount;
+            en.cumulative = cum;
+        } else {
+            en.delta = en.amount;
+            en.cumulative = cum + en.amount;
+        }
+    });
+
+    let tip = document.getElementById('yuchoFundHistoryTooltip');
+    if (!tip) {
+        tip = document.createElement('div');
+        tip.id = 'yuchoFundHistoryTooltip';
+        tip.style.position = 'absolute';
+        tip.style.zIndex = 9999;
+        tip.style.background = 'white';
+        tip.style.border = '1px solid #e6e6e6';
+        tip.style.borderLeft = '4px solid #667eea';
+        tip.style.borderRadius = '8px';
+        tip.style.boxShadow = '0 6px 18px rgba(0,0,0,0.08)';
+        tip.style.padding = '12px';
+        tip.style.maxWidth = '360px';
+        tip.style.maxHeight = '320px';
+        tip.style.overflow = 'auto';
+        tip.style.fontSize = '13px';
+        tip.style.display = 'none';
+        document.body.appendChild(tip);
+    }
+
+    if (!entries.length) {
+        tip.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:start;gap:8px;"><div><strong style="color:#333">Fund history</strong><div style="color:#999;margin-top:6px;">No transactions for this fund</div></div><button id="yuchoFundHistoryClose" style="background:transparent;border:none;color:#999;font-size:16px;cursor:pointer;">✕</button></div>';
+    } else {
+        // render newest first but we computed cumulative forward
+        const descEntries = entries.slice().reverse();
+        let html = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><div style="font-weight:700;color:#333;">Fund history — recent transactions</div><button id="yuchoFundHistoryClose" style="background:transparent;border:none;color:#999;font-size:16px;cursor:pointer;">✕</button></div>`;
+        descEntries.forEach(en => {
+            html += `<div style="padding:8px 0;border-bottom:1px solid #f4f4f4;">
+                <div style="font-size:12px;color:#666;margin-bottom:4px;">${en.date} • ${en.type}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div style="color:#333;">${en.desc || ''}</div>
+                    <div style="text-align:right;">
+                        <div style="font-weight:700;color:${en.type === 'Expense' || en.type === 'Transfer Out' ? '#f5576c' : '#43e97b'};">¥${app.fmt(en.amount)}</div>
+                        <div style="font-size:11px;color:#666;margin-top:4px;">Balance: ¥${app.fmt(en.cumulative)}</div>
+                    </div>
+                </div>
+            </div>`;
+        });
+        tip.innerHTML = html;
+    }
+
+    // attach close handler which also removes outside-click listener
+    const closeBtn = tip.querySelector('#yuchoFundHistoryClose');
+    const removeOutside = () => {
+        if (tip._outsideClickHandler) {
+            document.removeEventListener('mousedown', tip._outsideClickHandler);
+            tip._outsideClickHandler = null;
+        }
+    };
+    if (closeBtn) closeBtn.onclick = () => { tip.style.display = 'none'; removeOutside(); };
+
+    // show and position
+    tip.style.display = 'block';
+    tip.style.left = (e.pageX + 12) + 'px';
+    tip.style.top  = (e.pageY + 12) + 'px';
+
+    // attach outside click handler to close when clicking outside tooltip
+    // (keeps tooltip open when interacting with it)
+    removeOutside();
+    tip._outsideClickHandler = function(ev) {
+        if (!tip.contains(ev.target)) {
+            tip.style.display = 'none';
+            removeOutside();
+        }
+    };
+    document.addEventListener('mousedown', tip._outsideClickHandler);
+};
+
+window.moveYuchoFundHistory = function(e) {
+    const tip = document.getElementById('yuchoFundHistoryTooltip');
+    if (!tip || tip.style.display !== 'block') return;
+    tip.style.left = (e.pageX + 12) + 'px';
+    tip.style.top  = (e.pageY + 12) + 'px';
+};
+
+window.hideYuchoFundHistory = function() {
+    const tip = document.getElementById('yuchoFundHistoryTooltip');
+    if (tip) tip.style.display = 'none';
+};
 
 // ── CRUD ─────────────────────────────────────────────────────
 export function addYuchoDeposit(app) {
