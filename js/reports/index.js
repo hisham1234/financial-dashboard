@@ -597,11 +597,11 @@ export function renderExpenseAnalysis(app) {
     });
     html += '</div></div>';
 
-    // Historical trend
+    // Historical trend — show last 6 months and a 6-month average
     const months = Object.keys(app.data).sort();
-    if (months.length > 1) {
-        const curIdx      = months.indexOf(app.month);
-        const recentMonths = months.slice(Math.max(0, curIdx - 2), curIdx + 1);
+    if (months.length > 0) {
+        const curIdx       = months.indexOf(app.month) >= 0 ? months.indexOf(app.month) : months.length - 1;
+        const recentMonths = months.slice(Math.max(0, curIdx - 5), curIdx + 1); // last up to 6 months
         let maxExp = 0;
         const mData = recentMonths.map(m => {
             const total = calculateMizuhoExpenses(app.data, m);
@@ -609,8 +609,19 @@ export function renderExpenseAnalysis(app) {
             return { month: m, total };
         });
 
-        html += `<div class="section"><div class="section-title">📈 Historical Trend (Last 3 Months)</div>
+        // compute average across available months (up to 6)
+        const avg = mData.length ? Math.round(mData.reduce((s, it) => s + it.total, 0) / mData.length) : 0;
+
+        html += `<div class="section"><div class="section-title">📈 Historical Trend (Last 6 Months)</div>
             <div style="background:#f5f5f5;padding:20px;border-radius:10px;">`;
+
+        // average stat (styled to match existing cards)
+        html += `<div style="display:flex;gap:15px;margin-bottom:15px;flex-wrap:wrap;">
+            <div style="background:white;padding:12px;border-radius:8px;border-left:4px solid #667eea;flex:0 0 260px;">
+                <div style="font-size:12px;color:#666">6‑Month Average</div>
+                <div style="font-weight:700;font-size:20px;margin-top:6px;">¥${app.fmt(avg)}</div>
+            </div>
+        </div>`;
 
         mData.forEach(({ month, total }) => {
             const w         = maxExp > 0 ? (total / maxExp) * 100 : 0;
@@ -619,7 +630,7 @@ export function renderExpenseAnalysis(app) {
                 <div style="font-size:13px;color:#666;margin-bottom:5px;font-weight:${isCurrent ? '700' : '500'};">${month}${isCurrent ? ' (Current)' : ''}</div>
                 <div style="display:flex;align-items:center;gap:10px;">
                     <div style="flex:1;background:#e0e0e0;height:30px;border-radius:5px;overflow:hidden;">
-                        <div style="background:${isCurrent ? '#667eea' : '#43e97b'};height:100%;width:${w}%;display:flex;align-items:center;padding-left:10px;color:white;font-weight:600;font-size:13px;">¥${fmt(total)}</div>
+                        <div style="background:${isCurrent ? '#667eea' : '#43e97b'};height:100%;width:${w}%;display:flex;align-items:center;padding-left:10px;color:white;font-weight:600;font-size:13px;">¥${app.fmt(total)}</div>
                     </div>
                 </div>
             </div>`;
@@ -630,7 +641,7 @@ export function renderExpenseAnalysis(app) {
             const changePct     = mData[mData.length-2].total > 0 ? (change / mData[mData.length-2].total) * 100 : 0;
             const increased     = change > 0;
             html += `<div style="margin-top:15px;padding:15px;background:${increased ? '#ffebee' : '#e8f5e9'};border-radius:8px;">
-                <strong>${increased ? '📈 Increased' : '📉 Decreased'} by ¥${fmt(Math.abs(change))}</strong>
+                <strong>${increased ? '📈 Increased' : '📉 Decreased'} by ¥${app.fmt(Math.abs(change))}</strong>
                 <span style="color:#666;"> (${change > 0 ? '+' : ''}${Math.round(changePct)}%) from last month</span>
             </div>`;
         }
