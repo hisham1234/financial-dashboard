@@ -269,6 +269,20 @@ tr:hover { background: #f5f5f5; }
 }
 .editable:hover { background: #e8eaf6; }
 
+/* Imported transactions styling */
+#importedTransactions { padding: 12px; border: 1px solid #eee; border-radius: 8px; }
+.imported-row { display:flex; gap:10px; align-items:flex-start; padding:8px 4px; border-bottom:1px solid #f4f4f4; }
+.imported-col { display:flex; flex-direction:column; }
+.imported-col-date { flex:0 0 140px; }
+.imported-col-amount { flex:0 0 120px; display:flex; align-items:center; gap:6px; }
+.imported-col-details { flex:1 1 40%; }
+.imported-col-meta { flex:0 0 220px; }
+.imported-col-actions { flex:0 0 120px; display:flex; flex-direction:column; gap:6px; }
+.imported-row textarea { width:100%; resize:vertical; padding:8px; border-radius:6px; border:1px solid #e6e6e6; }
+.imported-row input[type="date"] { width:120px; padding:6px; }
+.imported-row input[type="number"] { width:80px; padding:6px; }
+.imported-row select, .imported-row input[type="text"] { padding:6px; }
+
 input, select {
     width: 100%;
     padding: 8px;

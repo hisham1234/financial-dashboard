@@ -420,3 +420,89 @@ export function showDriveStatus() {
     alert('Drive Status:\n\n' + Object.entries(status).map(([k, v]) => `${k}: ${v}`).join('\n'));
 }
 
+// ── Gmail fetch helper (requests Gmail scope on demand) ──────
+export async function fetchGmailMessages({ from, afterDate, beforeDate, headerFilter, maxResults = 10 } = {}) {
+    if (typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) {
+        throw new Error('Google Identity services not available');
+    }
+
+    // request a token with Gmail readonly scope using a temporary token client
+    const scope = 'https://www.googleapis.com/auth/gmail.readonly';
+    const tokenResp = await new Promise((resolve, reject) => {
+        const client = google.accounts.oauth2.initTokenClient({
+            client_id: GOOGLE_CLIENT_ID,
+            scope,
+            callback: (resp) => {
+                if (resp.error) reject(resp); else resolve(resp);
+            }
+        });
+        client.requestAccessToken({ prompt: 'consent' });
+    });
+
+    const accessToken = tokenResp.access_token;
+    if (!accessToken) throw new Error('Failed to obtain Gmail access token');
+
+    // build query
+    const parts = [];
+    if (from) parts.push(`from:${from}`);
+    if (afterDate) parts.push(`after:${afterDate}`);
+    if (beforeDate) parts.push(`before:${beforeDate}`);
+    if (headerFilter) parts.push(headerFilter);
+    const q = parts.join(' ');
+
+    // list messages
+    const listRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=${maxResults}`, {
+        headers: { Authorization: 'Bearer ' + accessToken }
+    });
+    if (!listRes.ok) {
+        const txt = await listRes.text();
+        throw new Error('Gmail list error: ' + txt);
+    }
+    const listJson = await listRes.json();
+    const msgs = listJson.messages || [];
+
+    const results = [];
+    for (const m of msgs) {
+        const msgRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=full`, {
+            headers: { Authorization: 'Bearer ' + accessToken }
+        });
+        if (!msgRes.ok) continue;
+        const msg = await msgRes.json();
+
+        // extract subject, snippet, date, and plain body
+        const headers = (msg.payload?.headers || []);
+        const subj = (headers.find(h => h.name.toLowerCase() === 'subject') || {}).value || '';
+        const dateHeader = (headers.find(h => h.name.toLowerCase() === 'date') || {}).value || '';
+        const internalDate = msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : dateHeader;
+
+        // helper to extract plain text
+        function getPlain(parts) {
+            if (!parts) return '';
+            if (Array.isArray(parts)) {
+                for (const p of parts) {
+                    if (p.mimeType === 'text/plain' && p.body?.data) return p.body.data;
+                    if (p.parts) {
+                        const v = getPlain(p.parts);
+                        if (v) return v;
+                    }
+                }
+            }
+            return '';
+        }
+
+        const raw = msg.payload?.body?.data || getPlain(msg.payload?.parts) || msg.snippet || '';
+        // base64url -> string
+        let bodyText = '';
+        try {
+            const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+            bodyText = decodeURIComponent(escape(window.atob(b64)));
+        } catch (e) {
+            bodyText = raw || msg.snippet || '';
+        }
+
+        results.push({ id: msg.id, subject: subj, date: internalDate, snippet: msg.snippet, body: bodyText });
+    }
+
+    return results;
+}
+

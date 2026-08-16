@@ -23,6 +23,7 @@ import {
     connectGoogleDrive, disconnectGoogleDrive,
     saveToGoogleDrive, loadFromGoogleDrive,
     refreshFromDrive, showDriveStatus,
+    fetchGmailMessages,
 } from './google-drive.js';
 
 // ── Account renderers ─────────────────────────────────────────
@@ -35,6 +36,9 @@ import { renderMizuho,
     editMizuhoSalary, editMizuhoPrevBal, editMizuhoIncomeField,
     editBudget, deleteFixedCategory,
     closeDeleteCategoryModal, confirmDeleteCategory,
+    performGmailImport,
+    addImportedToFixed,
+    skipImported,
 } from './accounts/mizuho.js';
 
 import { renderYucho,
@@ -137,6 +141,11 @@ const app = {
         ];
     },
 
+        // Gmail import
+        importFromGmail(opts)          { return fetchGmailMessages(opts); },
+        performGmailImport()           { return performGmailImport(this); },
+        addImportedToFixed(idx)        { return addImportedToFixed(this, idx); },
+        skipImported(idx)              { return skipImported(this, idx); },
     // ── Persistence ───────────────────────────────────────────
     _loadData() {
         const saved = localStorage.getItem('financial-dashboard-v15');

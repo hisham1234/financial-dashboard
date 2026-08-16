@@ -93,6 +93,20 @@ export function renderMizuho(app) {
 
     // ── Transfer history ──
     html += _renderTransferHistory(app, d);
+    // ── Imported transactions area (from Gmail) ── (shown by default so user can sync)
+    html += `<div id="importedTransactions" class="section" style="margin-top:10px;display:block;">
+        <div class="section-title">📥 Imported Transactions</div>
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
+            <label style="font-size:13px;color:#666;">From:</label>
+            <input type="text" id="gmailImportFrom" placeholder="sender@example.com" style="width:220px;padding:6px;border:1px solid #eee;border-radius:6px;">
+            <label style="font-size:13px;color:#666;margin-left:8px;">Date:</label>
+            <input type="date" id="gmailImportAfter" style="padding:6px;border:1px solid #eee;border-radius:6px;">
+            <label style="font-size:13px;color:#666;margin-left:8px;">Header filter:</label>
+            <input type="text" id="gmailImportHeader" placeholder="subject:receipt OR Order" style="width:220px;padding:6px;border:1px solid #eee;border-radius:6px;">
+            <button class="btn btn-success btn-small" onclick="app.performGmailImport()">🔎 Sync from Gmail</button>
+        </div>
+        <div id="importedTransactionsContainer" style="background:#fff;padding:12px;border-radius:8px;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto;"></div>
+    </div>`;
 
     // ── Fixed expenses ──
     html += _renderFixedExpenses(app, d);
@@ -101,6 +115,24 @@ export function renderMizuho(app) {
     html += _renderExtraExpenses(app, d);
 
     document.getElementById('content').innerHTML = html;
+    // prefill gmail filter inputs from localStorage
+    try {
+        const fromVal = localStorage.getItem('gmailImportFrom') || '';
+        const headerVal = localStorage.getItem('gmailImportHeader') || '';
+        const elFrom = document.getElementById('gmailImportFrom');
+        const elHeader = document.getElementById('gmailImportHeader');
+        const elDate = document.getElementById('gmailImportAfter');
+        if (elFrom && fromVal) elFrom.value = fromVal;
+        if (elHeader && headerVal) elHeader.value = headerVal;
+        if (elDate) {
+            // make date input compact
+            elDate.style.width = '140px';
+            elDate.style.padding = '6px';
+            elDate.addEventListener('click', () => elDate.showPicker?.() );
+        }
+    } catch (e) {}
+    // if we have cached imported messages, render them into the container
+    try { if (app._importedMessages && app._importedMessages.length) renderImportedMessages(app); } catch (e) {}
 }
 
 function _renderTransferHistory(app, d) {
@@ -391,6 +423,190 @@ export function addNewFixedCategory(app) {
     app.render();
     app.msg(`✅ Fixed category added: ${name} (Budget: ¥${app.fmt(budget)})`);
     app.saveData();
+}
+
+// ── Gmail import & add handlers ─────────────────────────────
+export async function performGmailImport(app) {
+    const from = document.getElementById('gmailImportFrom')?.value.trim() || '';
+    const after = document.getElementById('gmailImportAfter')?.value || '';
+    const headerFilter = document.getElementById('gmailImportHeader')?.value.trim() || '';
+    const container = document.getElementById('importedTransactionsContainer');
+    const wrapper = document.getElementById('importedTransactions');
+    if (!container) return;
+    container.innerHTML = '<div style="color:#666;padding:8px;">Loading messages…</div>';
+    try {
+        // If a date is selected, query only that day's emails by using before:nextday
+        let before = '';
+        if (after) {
+            try {
+                const d = new Date(after + 'T00:00:00');
+                const next = new Date(d.getTime() + 24 * 60 * 60 * 1000);
+                const pad = n => String(n).padStart(2, '0');
+                const y = next.getFullYear();
+                const m = pad(next.getMonth() + 1);
+                const dd = pad(next.getDate());
+                // Gmail accepts YYYY/MM/DD for before/after
+                before = `${y}/${m}/${dd}`;
+            } catch (e) { before = ''; }
+        }
+
+        // normalize after date format for Gmail (YYYY/MM/DD)
+        const afterForGmail = after ? after.replace(/-/g, '/') : '';
+
+        const msgs = await app.importFromGmail({ from, afterDate: afterForGmail, beforeDate: before, headerFilter, maxResults: 50 });
+            app._importedMessages = msgs || [];
+        if (!app._importedMessages.length) {
+            container.innerHTML = '<div style="color:#999;padding:8px;">No messages found for that query.</div>';
+            if (wrapper) wrapper.style.display = '';
+            return;
+        }
+
+        // render from cached messages so they persist across app.render()
+        renderImportedMessages(app);
+    } catch (e) {
+        container.innerHTML = `<div style="color:#c33;padding:8px;">Error fetching Gmail: ${e.message || e}</div>`;
+    }
+}
+
+export function skipImported(app, idx) {
+    try {
+        if (!app._importedMessages) return;
+        // remove the item and re-render
+        if (idx >= 0 && idx < app._importedMessages.length) app._importedMessages.splice(idx, 1);
+        app.render();
+    } catch (e) { console.error(e); }
+}
+
+export function renderImportedMessages(app) {
+    const container = document.getElementById('importedTransactionsContainer');
+    const wrapper = document.getElementById('importedTransactions');
+    if (!container) return;
+    const mizuhoCats = app.categories.filter(c => (c.accounts||[]).includes('mizuho'));
+    let html = '';
+    app._importedMessages = app._importedMessages || [];
+    if (!app._importedMessages.length) {
+        container.innerHTML = '<div style="color:#999;padding:8px;">No messages found for that query.</div>';
+        if (wrapper) wrapper.style.display = '';
+        return;
+    }
+
+    app._importedMessages.forEach((m, idx) => {
+        const body = (m.body || '') + '\n' + (m.snippet || '');
+
+        // Try to extract Japanese bank/card fields first: 【ご利用日時】, 【ご利用金額】, 【ご利用先】
+        let extractedDateInput = '';
+        let extractedTime = '';
+        let extractedAmount = '';
+        let extractedMerchant = '';
+
+        try {
+            const dtMatch = body.match(/【\s*ご利用日時[^】]*】\s*([0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日\s*[0-9]{1,2}[:：][0-9]{2})/);
+            if (dtMatch && dtMatch[1]) {
+                const raw = dtMatch[1].trim();
+                const y = raw.match(/([0-9]{4})年/);
+                const mo = raw.match(/年([0-9]{1,2})月/);
+                const da = raw.match(/月([0-9]{1,2})日/);
+                const t = raw.match(/\s+([0-9]{1,2})[:：]([0-9]{2})$/);
+                if (y && mo && da) {
+                    const YYYY = y[1]; const MM = String(mo[1]).padStart(2,'0'); const DD = String(da[1]).padStart(2,'0');
+                    extractedDateInput = `${YYYY}-${MM}-${DD}`;
+                    if (t) extractedTime = `${String(t[1]).padStart(2,'0')}:${t[2]}`;
+                }
+            }
+
+            const amtMatch = body.match(/【\s*ご利用金額[^】]*】\s*([0-9,]+)\s*円/);
+            if (amtMatch && amtMatch[1]) extractedAmount = amtMatch[1].replace(/,/g,'').trim();
+
+            const merMatch = body.match(/【\s*ご利用先[^】]*】\s*([^\n\r【]{1,120})/);
+            if (merMatch && merMatch[1]) extractedMerchant = merMatch[1].trim();
+        } catch (e) {
+            // ignore parsing errors
+        }
+
+        // Fallbacks
+        let dateVal = extractedDateInput || (m.date ? (new Date(m.date)).toISOString().split('T')[0] : (new Date()).toISOString().split('T')[0]);
+        const timeStr = extractedTime || '';
+
+        // Generic amount parsing if Japanese field not present
+        let genAmt = '';
+        const am = (body.match(/¥\s?([0-9,]+(?:\.[0-9]+)?)/) || body.match(/([0-9,]+(?:\.[0-9]+)?)(?=\s?円|\s?JPY|\s?YEN)/i) || body.match(/([0-9,]+(?:\.[0-9]+)?)/));
+        if (am && am[1]) genAmt = am[1].replace(/,/g,'');
+        const parsedAmt = extractedAmount || genAmt || '';
+
+        const merchant = extractedMerchant || '';
+
+        // compact details: time • merchant • amount(with 円 if present)
+        const compactDetails = [timeStr, merchant || null, parsedAmt ? (parsedAmt + '円') : null].filter(Boolean).join(' • ');
+
+        html += `<div id="imported-row-${idx}" class="imported-row">
+            <div class="imported-col imported-col-date" onclick="document.getElementById('imported-date-${idx}').focus();">
+                <input type="date" id="imported-date-${idx}" value="${dateVal}">
+            </div>
+            <div class="imported-col imported-col-amount"><input type="number" id="imported-amt-${idx}" value="${parsedAmt}"></div>
+            <div class="imported-col imported-col-details"><textarea id="imported-details-${idx}" rows="3">${(compactDetails||'').replace(/</g,'&lt;')}</textarea></div>
+            <div class="imported-col imported-col-meta">
+                <select id="imported-cat-${idx}" onchange="updateImportedSubcategories(${idx})">
+                    <option value="">- Select Category -</option>
+                    ${mizuhoCats.map(c => `<option value="${c.name}">${c.name}</option>`).join('')}
+                </select>
+                <select id="imported-sub-${idx}" style="margin-top:8px;">
+                    <option value="">- Subcategory -</option>
+                </select>
+                <input type="text" id="imported-desc-${idx}" placeholder="Optional description" style="margin-top:8px;">
+            </div>
+            <div class="imported-col imported-col-actions">
+                <button class="btn btn-success btn-small" onclick="app.addImportedToFixed(${idx})">➕ Add</button>
+                <button class="btn btn-small" onclick="app.skipImported(${idx})">Skip</button>
+            </div>
+        </div>`;
+    });
+
+    container.innerHTML = html;
+    if (wrapper) wrapper.style.display = '';
+    // save filters for reuse
+    try { localStorage.setItem('gmailImportFrom', document.getElementById('gmailImportFrom')?.value || ''); localStorage.setItem('gmailImportHeader', document.getElementById('gmailImportHeader')?.value || ''); } catch (e) {}
+    // expose helper to update subcategories when category changes
+    window.updateImportedSubcategories = (idx) => {
+        try {
+            const cat = document.getElementById('imported-cat-' + idx).value;
+            const subEl = document.getElementById('imported-sub-' + idx);
+            subEl.innerHTML = '<option value="">- Subcategory -</option>';
+            const catInfo = app.categories.find(c => c.name === cat);
+            if (catInfo?.subcategories?.length) {
+                catInfo.subcategories.forEach(s => {
+                    const opt = document.createElement('option'); opt.value = s; opt.textContent = s; subEl.appendChild(opt);
+                });
+            }
+        } catch (e) { console.error(e); }
+    };
+}
+
+export function addImportedToFixed(app, idx) {
+    const row = document.getElementById('imported-row-' + idx);
+    if (!row) return;
+    const date = document.getElementById('imported-date-' + idx).value;
+    const amount = parseFloat(document.getElementById('imported-amt-' + idx).value);
+    const details = document.getElementById('imported-details-' + idx)?.value.trim() || '';
+    const desc = document.getElementById('imported-desc-' + idx)?.value.trim() || '';
+    const category = document.getElementById('imported-cat-' + idx).value || '';
+    const subcategory = document.getElementById('imported-sub-' + idx).value.trim();
+
+    if (!date || isNaN(amount) || amount <= 0) { app.msg('⚠️ Please provide a valid date and amount', true); return; }
+
+    if (!category) { app.msg('⚠️ Please select a category before adding', true); return; }
+    if (!app.data[app.month].mizuho.fixedExp[category]) {
+        app.data[app.month].mizuho.fixedExp[category] = { budget: 0, actual: [] };
+        if (!app.categories.find(c => c.name === category)) {
+            app.categories.push({ name: category, accounts: ['mizuho'], type: 'expense', subcategories: [] });
+        }
+    }
+
+    app.data[app.month].mizuho.fixedExp[category].actual.push({ id: Date.now(), date, amount, subcategory, desc, details });
+    // remove from imported list so it disappears from UI on next render
+    try { if (app._importedMessages && app._importedMessages.length > idx) app._importedMessages.splice(idx, 1); } catch (e) {}
+    app.render();
+    app.saveData();
+    app.msg(`✅ Imported transaction added to ${category} (¥${app.fmt(amount)})`);
 }
 
 // ── Inline edit helpers ───────────────────────────────────────
