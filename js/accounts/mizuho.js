@@ -547,6 +547,7 @@ export function renderImportedMessages(app) {
             <div class="imported-col imported-col-meta">
                 <select id="imported-cat-${idx}" onchange="updateImportedSubcategories(${idx})">
                     <option value="">- Select Category -</option>
+                    <option value="__extras__">Extra/Variable Expense</option>
                     ${mizuhoCats.map(c => `<option value="${c.name}">${c.name}</option>`).join('')}
                 </select>
                 <select id="imported-sub-${idx}" style="margin-top:8px;">
@@ -594,14 +595,26 @@ export function addImportedToFixed(app, idx) {
     if (!date || isNaN(amount) || amount <= 0) { app.msg('⚠️ Please provide a valid date and amount', true); return; }
 
     if (!category) { app.msg('⚠️ Please select a category before adding', true); return; }
-    if (!app.data[app.month].mizuho.fixedExp[category]) {
-        app.data[app.month].mizuho.fixedExp[category] = { budget: 0, actual: [] };
-        if (!app.categories.find(c => c.name === category)) {
-            app.categories.push({ name: category, accounts: ['mizuho'], type: 'expense', subcategories: [] });
-        }
-    }
 
-    app.data[app.month].mizuho.fixedExp[category].actual.push({ id: Date.now(), date, amount, subcategory, desc, details });
+    if (category === '__extras__') {
+        const fixedName = 'Extra/Variable Expense';
+        if (!app.data[app.month].mizuho.fixedExp[fixedName]) {
+            app.data[app.month].mizuho.fixedExp[fixedName] = { budget: 0, actual: [] };
+            if (!app.categories.find(c => c.name === fixedName)) {
+                app.categories.push({ name: fixedName, accounts: ['mizuho'], type: 'expense', subcategories: [] });
+            }
+        }
+        app.data[app.month].mizuho.fixedExp[fixedName].actual.push({ id: Date.now(), date, amount, subcategory, desc, details });
+    } else {
+        if (!app.data[app.month].mizuho.fixedExp[category]) {
+            app.data[app.month].mizuho.fixedExp[category] = { budget: 0, actual: [] };
+            if (!app.categories.find(c => c.name === category)) {
+                app.categories.push({ name: category, accounts: ['mizuho'], type: 'expense', subcategories: [] });
+            }
+        }
+
+        app.data[app.month].mizuho.fixedExp[category].actual.push({ id: Date.now(), date, amount, subcategory, desc, details });
+    }
     // remove from imported list so it disappears from UI on next render
     try { if (app._importedMessages && app._importedMessages.length > idx) app._importedMessages.splice(idx, 1); } catch (e) {}
     app.render();
