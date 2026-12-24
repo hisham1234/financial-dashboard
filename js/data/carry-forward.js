@@ -51,7 +51,7 @@ export function initializeMonth(data, monthKey, customAccounts = []) {
             transfers: []
         },
         slsenfin: { balance: 0, income: [], expenses: [], transfers: [] },
-        rakuten:  { balance: 0, income: [], expenses: [], transfers: [] },
+        rakuten:  { balance: 0, income: [], expenses: [], transfers: [], stockTrades: [] },
         medfun:   { balance: 0, income: [], expenses: [], transfers: [] },
     };
 
@@ -90,6 +90,7 @@ export function validateMonthStructure(data, monthKey, customAccounts = []) {
         if (!d[acc].expenses)  d[acc].expenses  = [];
         if (!d[acc].transfers) d[acc].transfers = [];
     });
+    if (!d.rakuten.stockTrades) d.rakuten.stockTrades = [];
 
     // Custom accounts
     customAccounts.forEach(ca => {
@@ -123,7 +124,7 @@ export function performCarryForward(data, currentMonth, customAccounts = []) {
         },
         yucho: { funds: [], expenses: [], additions: [], transfers: [] },
         slsenfin: { balance: calculateStandardBalance(data, currentMonth, 'slsenfin'), income: [], expenses: [], transfers: [] },
-        rakuten:  { balance: calculateStandardBalance(data, currentMonth, 'rakuten'),  income: [], expenses: [], transfers: [] },
+        rakuten:  { balance: calculateStandardBalance(data, currentMonth, 'rakuten'),  income: [], expenses: [], transfers: [], stockTrades: [] },
         medfun:   { balance: calculateStandardBalance(data, currentMonth, 'medfun'),   income: [], expenses: [], transfers: [] },
     };
 

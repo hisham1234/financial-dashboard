@@ -211,6 +211,8 @@ export async function saveToGoogleDrive() {
         data: window.app.data,
         categories: window.app.categories,
         customAccounts: window.app.customAccounts || [],
+        rakutenHoldings: window.app.rakutenHoldings || [],
+        rakutenHoldingsAsOf: window.app.rakutenHoldingsAsOf || null,
         version: '15',
         lastSaved: new Date().toISOString()
     }, null, 2);
@@ -343,6 +345,11 @@ async function _applyDriveData(fileId, retryCount = 0) {
     if (imported.data)          window.app.data          = imported.data;
     if (imported.categories)    window.app.categories    = imported.categories;
     if (imported.customAccounts) window.app.customAccounts = imported.customAccounts;
+    if (Array.isArray(imported.rakutenHoldings)) window.app.rakutenHoldings = imported.rakutenHoldings;
+    if (Object.prototype.hasOwnProperty.call(imported, 'rakutenHoldingsAsOf')) {
+        window.app.rakutenHoldingsAsOf = imported.rakutenHoldingsAsOf;
+    }
+    window.app._loadRakutenSymbolNames();
 
     for (const monthKey in window.app.data) {
         window.app.validateMonthStructure(monthKey);
@@ -354,6 +361,8 @@ async function _applyDriveData(fileId, retryCount = 0) {
         data: window.app.data,
         categories: window.app.categories,
         customAccounts: window.app.customAccounts,
+        rakutenHoldings: window.app.rakutenHoldings,
+        rakutenHoldingsAsOf: window.app.rakutenHoldingsAsOf,
         version: '15',
         lastSaved: new Date().toISOString(),
         isCacheOnly: false,

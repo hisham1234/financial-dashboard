@@ -6,6 +6,9 @@ import {
     calculateMonthlySavings,
     calculateAnnualSavings,
     calculateAnnualExpensesAll,
+    calculateTotalExpensesAllAccounts,
+    calculateFinancialAnalysis,
+    analyzeFinancialCategory,
     calculateMizuhoExpenses,
 } from '../data/calculations.js';
 
@@ -23,10 +26,21 @@ export function renderOverview(app) {
     ];
 
     defaults.forEach(({ id, name }) => {
-        const balance = id === 'mizuho'  ? app.calculateMizuhoBalance()
-                      : id === 'yucho'   ? app.calculateYuchoBalance()
-                      : app.calculateStandardBalance(id);
-        html += _overviewCard(name, balance);
+        const cashBalance = id === 'mizuho'  ? app.calculateMizuhoBalance()
+                          : id === 'yucho'   ? app.calculateYuchoBalance()
+                          : app.calculateStandardBalance(id);
+        if (id === 'rakuten') {
+            const portfolio = app.getRakutenPortfolio();
+            const balance = portfolio.marketValueJpy === null
+                ? cashBalance
+                : cashBalance + portfolio.marketValueJpy;
+            const detail = portfolio.marketValueJpy === null
+                ? 'Cash only · stock quotes unavailable'
+                : `Includes ¥${Number(Math.round(portfolio.marketValueJpy)).toLocaleString()} in stocks`;
+            html += _overviewCard(name, balance, detail);
+        } else {
+            html += _overviewCard(name, cashBalance);
+        }
     });
 
     app.customAccounts?.forEach(ca => {
@@ -37,10 +51,11 @@ export function renderOverview(app) {
     document.getElementById('content').innerHTML = html;
 }
 
-function _overviewCard(name, balance) {
+function _overviewCard(name, balance, detail = '') {
     return `<div style="background:#f8f9fa;padding:20px;border-radius:10px;text-align:center;">
         <h3 style="color:#667eea;margin-bottom:10px;">${name}</h3>
         <div style="font-size:24px;font-weight:bold;">¥${Number(Math.round(balance)).toLocaleString()}</div>
+        ${detail ? `<div style="font-size:11px;color:#666;margin-top:5px;">${detail}</div>` : ''}
     </div>`;
 }
 
@@ -226,11 +241,12 @@ export function renderAnnualSavings(app) {
 
         let income = d.mizuho.salary || 0;
         d.mizuho.additionalIncome?.forEach(i => income += i.amount);
-        const expenses = calculateMizuhoExpenses(app.data, monthKey);
-        const savings  = income - expenses;
+        const expenses = calculateTotalExpensesAllAccounts(app.data, monthKey, app.customAccounts);
+        const mizuhoExpenses = calculateMizuhoExpenses(app.data, monthKey);
+        const savings  = income - mizuhoExpenses;
         totalIncome   += income;
         totalExpenses += expenses;
-        monthlyData.push({ month: monthKey, income, expenses, savings });
+        monthlyData.push({ month: monthKey, income, expenses, mizuhoExpenses, savings });
     }
 
     monthlyData.sort((a, b) => a.month.localeCompare(b.month));
@@ -250,7 +266,7 @@ export function renderAnnualSavings(app) {
     </div>`;
 
     if (monthlyData.length > 0) {
-        const maxSav = Math.max(...monthlyData.map(m => Math.max(m.income, m.expenses, Math.abs(m.savings))));
+        const maxSav = Math.max(...monthlyData.map(m => Math.max(m.income, m.mizuhoExpenses, Math.abs(m.savings))));
 
         html += `<div style="margin:30px 0;"><h3 style="color:#333;margin-bottom:15px;">Monthly Savings Trend</h3>
             <div style="background:#f5f5f5;padding:20px;border-radius:10px;">`;
@@ -284,11 +300,244 @@ export function renderAnnualSavings(app) {
             </tr>`;
         });
 
-        html += `</tbody></table></div></div>`;
+        const totalSavings = monthlyData.reduce((sum, m) => sum + m.savings, 0);
+        html += `</tbody><tfoot><tr style="font-weight:bold;background:#f8f9fa;">
+            <td>Total</td>
+            <td style="color:#43e97b;">¥${fmt(totalIncome)}</td>
+            <td style="color:#f5576c;">¥${fmt(totalExpenses)}</td>
+            <td style="color:${totalSavings >= 0 ? '#43e97b' : '#f5576c'};">¥${fmt(totalSavings)}</td>
+            <td></td>
+        </tr></tfoot></table></div></div>`;
     }
 
     html += '</div>';
     document.getElementById('content').innerHTML = html;
+}
+
+// ── Annual Financial Analysis ──────────────────────────────────
+export function renderAnnualAnalysis(app) {
+    const availableMonths = Object.keys(app.data).sort();
+    const selectedYear = app.month.slice(0, 4);
+    const yearMonths = availableMonths.filter(month => month.startsWith(`${selectedYear}-`));
+    const defaultStart = yearMonths[0] || app.month;
+    const defaultEnd = yearMonths[yearMonths.length - 1] || app.month;
+    const earliestMonth = availableMonths[0] || app.month;
+    const latestMonth = availableMonths[availableMonths.length - 1] || app.month;
+
+    if (!app.annualAnalysisStart) app.annualAnalysisStart = defaultStart;
+    if (!app.annualAnalysisEnd) app.annualAnalysisEnd = defaultEnd;
+
+    const startMonth = app.annualAnalysisStart;
+    const endMonth = app.annualAnalysisEnd;
+    const fmt = amount => Number(Math.round(amount)).toLocaleString();
+    let html = `<div class="section"><div class="section-title">📊 Annual Financial Analysis</div>`;
+    html += `<div style="display:flex;align-items:end;gap:12px;flex-wrap:wrap;background:#f8f9fa;padding:16px;border-radius:10px;margin:15px 0 20px;">
+        <div><label for="analysisStartMonth" style="display:block;font-weight:600;margin-bottom:5px;">From month</label>
+            <input id="analysisStartMonth" type="month" min="${_escapeHtml(earliestMonth)}" max="${_escapeHtml(latestMonth)}" value="${_escapeHtml(startMonth)}"
+                onchange="app.setAnnualAnalysisRange()" style="padding:8px;border:1px solid #ccc;border-radius:5px;"></div>
+        <div><label for="analysisEndMonth" style="display:block;font-weight:600;margin-bottom:5px;">To month</label>
+            <input id="analysisEndMonth" type="month" min="${_escapeHtml(earliestMonth)}" max="${_escapeHtml(latestMonth)}" value="${_escapeHtml(endMonth)}"
+                onchange="app.setAnnualAnalysisRange()" style="padding:8px;border:1px solid #ccc;border-radius:5px;"></div>
+        <div style="color:#666;font-size:13px;">Transfers between your accounts are excluded.</div>
+    </div>`;
+
+    if (!/^\d{4}-\d{2}$/.test(startMonth) || !/^\d{4}-\d{2}$/.test(endMonth) ||
+        startMonth.slice(5) < '01' || startMonth.slice(5) > '12' ||
+        endMonth.slice(5) < '01' || endMonth.slice(5) > '12') {
+        html += '<p style="color:#c0392b;">Choose a valid start and end month.</p></div>';
+        document.getElementById('content').innerHTML = html;
+        return;
+    }
+
+    if (startMonth > endMonth) {
+        html += '<p style="color:#c0392b;">The start month must be on or before the end month.</p></div>';
+        document.getElementById('content').innerHTML = html;
+        return;
+    }
+
+    const analysis = calculateFinancialAnalysis(app.data, startMonth, endMonth, app.customAccounts);
+    const categories = Object.entries(analysis.categoryTotals)
+        .filter(([, amount]) => amount > 0)
+        .sort((a, b) => b[1] - a[1]);
+    if (!categories.some(([category]) => category === app.annualAnalysisCategory)) {
+        app.annualAnalysisCategory = categories[0]?.[0] || '';
+    }
+
+    html += `<div class="assets-banner" style="background:linear-gradient(135deg,#43e97b 0%,#38c968 100%);">
+        <div class="assets-label">NET SAVINGS · ${_escapeHtml(startMonth)} to ${_escapeHtml(endMonth)}</div>
+        <div>¥${fmt(analysis.netSavings)}</div>
+    </div>`;
+    html += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:15px;margin:20px 0;">
+        ${_statCard('#e8f5e9','#43a047','Total Income',`¥${fmt(analysis.totalIncome)}`)}
+        ${_statCard('#ffebee','#e74c3c','Total Expenses',`¥${fmt(analysis.totalExpenses)}`)}
+        ${_statCard('#e3f2fd','#667eea','Savings Rate',`${analysis.savingsRate.toFixed(1)}%`)}
+        ${_statCard('#fff3e0','#e67e22','Months with Data',`${analysis.monthsTracked} / ${analysis.monthsInRange}`)}
+    </div>`;
+
+    html += `<div class="section"><div class="section-title">🔎 Deep-Dive Expense Analysis</div>
+        <div style="display:flex;align-items:end;gap:12px;flex-wrap:wrap;background:#f8f9fa;padding:16px;border-radius:10px;margin:15px 0;">
+            <div><label for="analysisCategory" style="display:block;font-weight:600;margin-bottom:5px;">Expense category</label>
+                <select id="analysisCategory" onchange="app.setAnnualAnalysisCategory()"
+                    style="padding:8px;min-width:240px;border:1px solid #ccc;border-radius:5px;">
+                    ${categories.length
+                        ? categories.map(([category, amount]) =>
+                            `<option value="${_escapeHtml(category)}" ${category === app.annualAnalysisCategory ? 'selected' : ''}>${_escapeHtml(category)} · ¥${fmt(amount)}</option>`).join('')
+                        : '<option value="">No expenses in this period</option>'}
+                </select>
+            </div>
+            <div style="color:#666;font-size:13px;">Uncategorized entries stay grouped by account; Yucho expenses are also grouped by fund.</div>
+        </div>
+        ${app.annualAnalysisCategory
+            ? _renderFinancialCategoryAnalysis(analysis, app.annualAnalysisCategory, fmt)
+            : '<p style="color:#777;">No expense category has activity in this period.</p>'}
+    </div>`;
+
+    html += `<div class="section"><div class="section-title">🏷️ Expenses by Category</div>`;
+    if (categories.length) {
+        html += `<div class="table-container"><table><thead><tr><th>Category</th><th>Amount</th><th>Share</th></tr></thead><tbody>`;
+        categories.forEach(([category, amount]) => {
+            const share = analysis.totalExpenses > 0 ? amount / analysis.totalExpenses * 100 : 0;
+            html += `<tr><td>${_escapeHtml(category)}</td><td>¥${fmt(amount)}</td><td>${share.toFixed(1)}%</td></tr>`;
+        });
+        html += '</tbody></table></div>';
+    } else {
+        html += '<p style="color:#777;">No expenses recorded in this range.</p>';
+    }
+    html += '</div>';
+
+    const accounts = Object.values(analysis.accountTotals)
+        .filter(account => account.income || account.expenses)
+        .sort((a, b) => b.expenses - a.expenses);
+    html += `<div class="section"><div class="section-title">🏦 Summary by Account</div>`;
+    if (accounts.length) {
+        html += `<div class="table-container"><table><thead><tr><th>Account</th><th>Income</th><th>Expenses</th><th>Net</th></tr></thead><tbody>`;
+        accounts.forEach(account => {
+            html += `<tr><td>${_escapeHtml(account.name)}</td><td>¥${fmt(account.income)}</td>
+                <td>¥${fmt(account.expenses)}</td><td>¥${fmt(account.income - account.expenses)}</td></tr>`;
+        });
+        html += '</tbody></table></div>';
+    } else {
+        html += '<p style="color:#777;">No account activity recorded in this range.</p>';
+    }
+    html += '</div>';
+
+    html += '<p style="font-size:12px;color:#777;">Income includes salary, recorded additional income and deposits. Opening balances and internal transfers are excluded. Expenses in accounts without category fields are grouped as uncategorized by account.</p></div>';
+    document.getElementById('content').innerHTML = html;
+}
+
+function _renderFinancialCategoryAnalysis(analysis, category, fmt) {
+    const detail = analyzeFinancialCategory(analysis, category);
+    if (!detail.count) return '<p style="color:#777;">No expenses recorded for this category in the selected period.</p>';
+
+    const share = (amount, total) => total > 0 ? amount / total * 100 : 0;
+    const locations = detail.locationBreakdown;
+    const topLocation = locations[0];
+    const topLocationShare = topLocation ? share(topLocation.total, detail.total) : 0;
+    const topDescription = detail.repeatedDescriptions[0];
+    const topTransaction = detail.topTransactions[0];
+    const topTransactionShare = topTransaction ? share(topTransaction.amount, detail.total) : 0;
+    const rangeMonths = analysis.monthsInRange;
+    const insights = [];
+    const tips = [];
+
+    insights.push(`${detail.count} transaction${detail.count === 1 ? '' : 's'} across ${detail.activeMonths} of ${analysis.monthsTracked} months with data; average ¥${fmt(detail.averagePerActiveMonth)} per active month and ¥${fmt(detail.averagePerTransaction)} per transaction.`);
+
+    if (detail.peakMonth && rangeMonths > 1) {
+        insights.push(`Spending peaked in ${detail.peakMonth.month} at ¥${fmt(detail.peakMonth.amount)} (${share(detail.peakMonth.amount, detail.total).toFixed(1)}% of this category's period spend).`);
+    }
+
+    if (detail.secondHalf.endMonth) {
+        if (detail.secondHalfStarted) {
+            insights.push(`This spending appeared in the second half of the selected period; the first half had no recorded spend.`);
+        } else if (detail.halfPeriodChange !== null && Math.abs(detail.halfPeriodChange) >= 15) {
+            const direction = detail.halfPeriodChange > 0 ? 'increased' : 'decreased';
+            insights.push(`Average monthly spend ${direction} ${Math.abs(detail.halfPeriodChange).toFixed(1)}%, from ¥${fmt(detail.firstHalf.averagePerMonth)} in the first half to ¥${fmt(detail.secondHalf.averagePerMonth)} in the second half.`);
+        }
+    }
+
+    if (topLocation && locations.length > 1 && topLocationShare >= 50) {
+        insights.push(`${topLocation.name} accounts for ${topLocationShare.toFixed(1)}% of category spending, so this is the clearest place to review.`);
+    }
+    if (topDescription && topDescription.count >= 3) {
+        insights.push(`“${_escapeHtml(topDescription.name)}” appears ${topDescription.count} times, totalling ¥${fmt(topDescription.total)}.`);
+    }
+    if (topTransactionShare >= 25 && detail.count > 1) {
+        insights.push(`The largest single transaction was ¥${fmt(topTransaction.amount)} on ${_escapeHtml(topTransaction.date)} (${topTransactionShare.toFixed(1)}% of the category total).`);
+    }
+
+    if (detail.halfPeriodChange !== null && detail.halfPeriodChange >= 15) {
+        tips.push(`Try setting a monthly cap near the first-half average (¥${fmt(detail.firstHalf.averagePerMonth)}) and check the leading account or fund before spending.`);
+    }
+    if (topDescription && topDescription.count >= 3) {
+        tips.push(`Review repeated “${_escapeHtml(topDescription.name)}” purchases. If they are optional or recurring, consider pausing, cancelling, or setting a frequency limit.`);
+    }
+    if (locations.length > 1 && topLocationShare >= 60) {
+        tips.push(`Try a specific limit for ${_escapeHtml(topLocation.name)}; it contains ${topLocationShare.toFixed(1)}% of this category's spending.`);
+    }
+    if (detail.count / Math.max(detail.activeMonths, 1) >= 4) {
+        tips.push(`This category averages ${Math.ceil(detail.count / Math.max(detail.activeMonths, 1))} transactions per active month. A weekly allowance of about ¥${fmt(detail.averagePerActiveMonth / 4)} can make small purchases easier to track.`);
+    }
+    if (topTransactionShare >= 25 && detail.count > 1) {
+        tips.push(`Before a similar large purchase, check whether it is planned and necessary; a short waiting period can help avoid impulse spending.`);
+    }
+    if (!tips.length) {
+        tips.push(`If some spending here is discretionary, try a monthly ceiling about 5% below the current active-month average (roughly ¥${fmt(detail.averagePerActiveMonth * 0.05)} less) and review whether it is sustainable.`);
+    }
+
+    let html = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:15px 0;">
+        ${_statCard('#f8f9fa','#667eea','Selected Category Spend',`¥${fmt(detail.total)}`)}
+        ${_statCard('#f8f9fa','#667eea','Transactions',`${detail.count}`)}
+        ${_statCard('#f8f9fa','#667eea','Average per Transaction',`¥${fmt(detail.averagePerTransaction)}`)}
+        ${_statCard('#f8f9fa','#667eea','Average per Active Month',`¥${fmt(detail.averagePerActiveMonth)}`)}
+    </div>`;
+
+    html += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin:15px 0;">
+        <div style="background:#f8f9fa;padding:16px;border-radius:10px;">
+            <h4 style="color:#333;margin-bottom:10px;">📍 Spending patterns</h4>
+            <ul style="padding-left:20px;color:#555;">${insights.map(insight => `<li style="margin:8px 0;">${insight}</li>`).join('')}</ul>
+        </div>
+        <div style="background:#f8f9fa;padding:16px;border-radius:10px;">
+            <h4 style="color:#333;margin-bottom:10px;">💡 Ideas to reduce spending</h4>
+            <ul style="padding-left:20px;color:#555;">${tips.map(tip => `<li style="margin:8px 0;">${tip}</li>`).join('')}</ul>
+        </div>
+    </div>`;
+
+    html += '<div class="section"><div class="section-title">Where the money went</div>';
+    if (locations.length) {
+        html += `<div class="table-container"><table><thead><tr><th>Account / Fund</th><th>Spend</th><th>Share</th><th>Transactions</th></tr></thead><tbody>`;
+        locations.forEach(location => {
+            html += `<tr><td>${_escapeHtml(location.name)}</td><td>¥${fmt(location.total)}</td>
+                <td>${share(location.total, detail.total).toFixed(1)}%</td><td>${location.count}</td></tr>`;
+        });
+        html += '</tbody></table></div>';
+    }
+
+    if (detail.subcategoryBreakdown.length) {
+        html += '<h4 style="margin:18px 0 8px;color:#444;">Subcategories</h4><div class="table-container"><table><thead><tr><th>Subcategory</th><th>Spend</th><th>Transactions</th></tr></thead><tbody>';
+        detail.subcategoryBreakdown.forEach(subcategory => {
+            html += `<tr><td>${_escapeHtml(subcategory.name)}</td><td>¥${fmt(subcategory.total)}</td><td>${subcategory.count}</td></tr>`;
+        });
+        html += '</tbody></table></div>';
+    }
+
+    if (detail.descriptionBreakdown.length) {
+        html += '<h4 style="margin:18px 0 8px;color:#444;">Most frequent descriptions</h4><div class="table-container"><table><thead><tr><th>Description</th><th>Spend</th><th>Occurrences</th></tr></thead><tbody>';
+        detail.descriptionBreakdown.slice(0, 5).forEach(description => {
+            html += `<tr><td>${_escapeHtml(description.name)}</td><td>¥${fmt(description.total)}</td><td>${description.count}</td></tr>`;
+        });
+        html += '</tbody></table></div>';
+    }
+
+    html += '<h4 style="margin:18px 0 8px;color:#444;">Largest recorded expenses</h4><div class="table-container"><table><thead><tr><th>Date</th><th>Account / Fund</th><th>Description</th><th>Amount</th></tr></thead><tbody>';
+    detail.topTransactions.forEach(expense => {
+        const location = expense.fundName ? `${expense.accountName} · ${expense.fundName}` : expense.accountName;
+        const description = expense.desc || expense.details || 'No description recorded';
+        html += `<tr><td>${_escapeHtml(expense.date)}</td><td>${_escapeHtml(location)}</td>
+            <td>${_escapeHtml(description)}</td><td>¥${fmt(expense.amount)}</td></tr>`;
+    });
+    html += '</tbody></table></div></div>';
+
+    return html;
 }
 
 // ── Total Expense Overview (single month) ─────────────────────
@@ -378,22 +627,28 @@ export function renderAnnualExpenseOverview(app) {
 
     const grandTotal   = Object.values(accountTotals).reduce((s, v) => s + v, 0);
     const monthsCount  = Object.keys(monthlyBreakdown).length;
+    const selectedAccount = app.annualExpenseTrendAccount &&
+        Object.prototype.hasOwnProperty.call(accountTotals, app.annualExpenseTrendAccount)
+        ? app.annualExpenseTrendAccount
+        : null;
 
     let html = `<div class="section"><div class="section-title">📊 Annualized Total Expenses - ${year}</div>`;
-    html += `<div class="assets-banner" style="background:linear-gradient(135deg,#ff6b6b 0%,#c92a2a 100%);">
-        <div class="assets-label">TOTAL ANNUAL EXPENSES (ALL ACCOUNTS)</div>
-        <div>¥${fmt(grandTotal)}</div>
-    </div>`;
+    html += `<button type="button" class="assets-banner" data-expense-account="" aria-pressed="${selectedAccount === null}"
+        style="display:block;width:100%;border:0;font:inherit;cursor:pointer;background:linear-gradient(135deg,#ff6b6b 0%,#c92a2a 100%);">
+        <span class="assets-label" style="display:block;">TOTAL ANNUAL EXPENSES (ALL ACCOUNTS)</span>
+        <span style="display:block;">¥${fmt(grandTotal)}</span>
+    </button>`;
 
     html += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:20px;margin:20px 0;">`;
     for (const [name, amount] of Object.entries(accountTotals)) {
         if (!amount) continue;
         const pct = grandTotal > 0 ? Math.round((amount / grandTotal) * 100) : 0;
-        html += `<div style="background:#f8f9fa;padding:20px;border-radius:10px;text-align:center;">
-            <h3 style="color:#667eea;margin-bottom:10px;">${name}</h3>
-            <div style="font-size:24px;font-weight:bold;">¥${fmt(amount)}</div>
-            <div style="font-size:12px;color:#999;margin-top:5px;">${pct}% of total</div>
-        </div>`;
+        html += `<button type="button" data-expense-account="${_escapeHtml(name)}" aria-pressed="${selectedAccount === name}"
+            style="width:100%;border:0;font:inherit;cursor:pointer;background:#f8f9fa;padding:20px;border-radius:10px;text-align:center;color:#333;">
+            <span style="display:block;color:#667eea;margin-bottom:10px;font-size:1.17em;font-weight:bold;">${_escapeHtml(name)}</span>
+            <span style="display:block;font-size:24px;font-weight:bold;">¥${fmt(amount)}</span>
+            <span style="display:block;font-size:12px;color:#999;margin-top:5px;">${pct}% of total</span>
+        </button>`;
     }
     html += '</div>';
 
@@ -419,17 +674,16 @@ export function renderAnnualExpenseOverview(app) {
     // Monthly trend
     const sortedMonths = Object.keys(monthlyBreakdown).sort();
     if (sortedMonths.length > 0) {
-        let maxMonthly = 0;
-        sortedMonths.forEach(m => {
-            const t = Object.values(monthlyBreakdown[m]).reduce((s, v) => s + v, 0);
-            maxMonthly = Math.max(maxMonthly, t);
-        });
+        const monthlyAmount = month => selectedAccount
+            ? (monthlyBreakdown[month][selectedAccount] || 0)
+            : Object.values(monthlyBreakdown[month]).reduce((s, v) => s + v, 0);
+        const maxMonthly = Math.max(...sortedMonths.map(month => monthlyAmount(month)));
 
-        html += `<div class="section"><div class="section-title">📈 Monthly Expense Trend</div>
+        html += `<div class="section"><div class="section-title">📈 Monthly Expense Trend${selectedAccount ? ` - ${_escapeHtml(selectedAccount)}` : ''}</div>
             <div style="background:#f5f5f5;padding:20px;border-radius:10px;">`;
 
         sortedMonths.forEach(m => {
-            const total = Object.values(monthlyBreakdown[m]).reduce((s, v) => s + v, 0);
+            const total = monthlyAmount(m);
             const w     = maxMonthly > 0 ? (total / maxMonthly) * 100 : 0;
             html += `<div style="margin-bottom:20px;">
                 <div style="font-size:13px;color:#666;margin-bottom:5px;font-weight:600;">${m}</div>
@@ -444,7 +698,14 @@ export function renderAnnualExpenseOverview(app) {
     }
 
     html += '</div>';
-    document.getElementById('content').innerHTML = html;
+    const content = document.getElementById('content');
+    content.innerHTML = html;
+    content.querySelectorAll('[data-expense-account]').forEach(tile => {
+        tile.addEventListener('click', () => {
+            app.annualExpenseTrendAccount = tile.dataset.expenseAccount || null;
+            renderAnnualExpenseOverview(app);
+        });
+    });
 }
 
 // ── Expense Analysis ──────────────────────────────────────────
@@ -691,6 +952,16 @@ function _statCard(bg, textColor, label, value, sub = '', raw = false) {
         ${raw ? value : `<div style="font-size:24px;font-weight:bold;">${value}</div>`}
         ${sub ? `<div style="font-size:12px;color:#666;margin-top:5px;">${sub}</div>` : ''}
     </div>`;
+}
+
+function _escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, char => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+    })[char]);
 }
 
 function _breakdownRow(color, label, sub, value, valueColor) {

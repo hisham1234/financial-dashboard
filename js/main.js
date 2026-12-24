@@ -7,6 +7,16 @@
 import { initializeMonth, validateMonthStructure, performCarryForward, updateDependentMonths }
     from './data/carry-forward.js';
 import {
+    RAKUTEN_SYMBOLS,
+    calculateRakutenHoldings,
+    calculateRakutenPortfolioValue,
+} from './data/rakuten-portfolio.js';
+import {
+    fetchRakutenDailyQuote,
+    fetchRakutenUsdJpy,
+    searchRakutenSymbols as searchRakutenMarketSymbols,
+} from './data/rakuten-market-data.js';
+import {
     calculateMizuhoBalance,
     calculateYuchoBalance,
     calculateStandardBalance,
@@ -55,6 +65,9 @@ import { renderStandardAccount,
     editStandardIncomeField, editStandardExpenseField,
     editStandardAccountBalance,
     closeStandardBalanceEditModal, saveStandardBalanceEdit,
+    populateRakutenOpeningHolding, saveRakutenOpeningHolding,
+    populateRakutenTradePrice, addRakutenTrade, deleteRakutenTrade,
+    searchRakutenSymbols, useRakutenSearchResult,
 } from './accounts/standard.js';
 
 // ── Modals ────────────────────────────────────────────────────
@@ -79,6 +92,7 @@ import { openAccountsModal, closeAccountsModal,
 // ── Reports ───────────────────────────────────────────────────
 import { renderOverview,
     renderMonthlySavings, renderAnnualSavings,
+    renderAnnualAnalysis,
     renderTotalExpenseOverview, renderAnnualExpenseOverview,
     renderExpenseAnalysis, filterSubcategoryExpenses,
 } from './reports/index.js';
@@ -90,6 +104,20 @@ const app = {
     data: {},
     categories: [],
     customAccounts: [],
+    rakutenHoldings: [],
+    rakutenHoldingsAsOf: null,
+    rakutenQuoteSnapshot: null,
+    rakutenQuotesError: null,
+    rakutenApiKey: '',
+    rakutenSymbolNames: Object.fromEntries(RAKUTEN_SYMBOLS.map(item => [item.symbol, item.name])),
+    rakutenSearchQuery: '',
+    rakutenSearchResults: [],
+    rakutenSearchMessage: '',
+    rakutenSelectedSearchIndex: 0,
+    rakutenQuoteRefreshInProgress: false,
+    rakutenQuoteRefreshPending: false,
+    rakutenQuoteRefreshForcePending: false,
+    rakutenSeedLoading: false,
     month: '2025-11',
     acc: 'mizuho',
     hideZeroYuchoFunds: false,
@@ -102,8 +130,237 @@ const app = {
         this._initCategories();
         initializeMonth(this.data, '2025-11', this.customAccounts);
         this._loadData();
+        this.rakutenApiKey = localStorage.getItem('financial-dashboard-rakuten-api-key') || '';
+        this._loadRakutenSymbolNames();
         this.render();
         this.updateTotalAssets();
+    },
+
+    _loadRakutenSymbolNames() {
+        this.rakutenHoldings.forEach(position => {
+            if (position.name) this.rakutenSymbolNames[position.symbol] = position.name;
+        });
+        Object.values(this.data).forEach(month => {
+            (month.rakuten?.stockTrades || []).forEach(trade => {
+                if (trade.name) this.rakutenSymbolNames[trade.symbol] = trade.name;
+            });
+        });
+    },
+
+    getRakutenHoldings(throughDate = null) {
+        return calculateRakutenHoldings(
+            this.rakutenHoldings,
+            this.data,
+            throughDate,
+            this.rakutenHoldingsAsOf
+        );
+    },
+
+    getRakutenPortfolio() {
+        return calculateRakutenPortfolioValue(this.getRakutenHoldings(), this.rakutenQuoteSnapshot);
+    },
+
+    calculateRakutenBalance() {
+        const portfolio = this.getRakutenPortfolio();
+        if (portfolio.marketValueJpy === null) return null;
+        return this.calculateStandardBalance('rakuten') + portfolio.marketValueJpy;
+    },
+
+    async refreshRakutenQuotes(force = false) {
+        if (this.rakutenQuoteRefreshInProgress) {
+            this.rakutenQuoteRefreshPending = true;
+            this.rakutenQuoteRefreshForcePending =
+                this.rakutenQuoteRefreshForcePending || force;
+            return;
+        }
+
+        this.rakutenQuoteRefreshInProgress = true;
+        let requestedForce = force;
+        try {
+            do {
+                this.rakutenQuoteRefreshPending = false;
+                const currentForce = requestedForce || this.rakutenQuoteRefreshForcePending;
+                this.rakutenQuoteRefreshForcePending = false;
+                await this._performRakutenQuoteRefresh(currentForce);
+                requestedForce = false;
+            } while (this.rakutenQuoteRefreshPending);
+        } finally {
+            this.rakutenQuoteRefreshInProgress = false;
+        }
+    },
+
+    async _performRakutenQuoteRefresh(force) {
+        try {
+            const cacheKey = 'financial-dashboard-rakuten-quotes-v1';
+            const cached = localStorage.getItem(cacheKey);
+            const snapshot = cached
+                ? JSON.parse(cached)
+                : { provider: 'Alpha Vantage', quoteType: 'daily-close', quotes: {}, fx: null };
+            if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+                throw new Error('The saved market-data cache has an invalid format.');
+            }
+            if (!snapshot.quotes || typeof snapshot.quotes !== 'object') snapshot.quotes = {};
+            this.rakutenQuoteSnapshot = snapshot;
+
+            const symbols = [...new Set(this.getRakutenHoldings().map(position => position.symbol))];
+            if (!symbols.length) {
+                this.rakutenQuotesError = null;
+                this.render();
+                return;
+            }
+            if (!this.rakutenApiKey) {
+                this.rakutenQuotesError = 'Save your Alpha Vantage API key in Rakuten market-data settings.';
+                this.render();
+                return;
+            }
+
+            const stale = value => {
+                const fetchedAt = Date.parse(value?.fetchedAt || '');
+                return !Number.isFinite(fetchedAt) || Date.now() - fetchedAt >= 24 * 60 * 60 * 1000;
+            };
+            let refreshCount = symbols.filter(symbol => force || stale(snapshot.quotes[symbol])).length;
+            if (force || stale(snapshot.fx)) refreshCount += 1;
+            let progress = 0;
+            let changed = false;
+
+            for (const symbol of symbols) {
+                if (!force && !stale(snapshot.quotes[symbol])) continue;
+                progress += 1;
+                this.rakutenQuotesError = `Refreshing daily quotes (${progress}/${refreshCount})…`;
+                this.render();
+                snapshot.quotes[symbol] = await fetchRakutenDailyQuote(symbol, this.rakutenApiKey);
+                changed = true;
+                localStorage.setItem(cacheKey, JSON.stringify(snapshot));
+            }
+            if (force || stale(snapshot.fx)) {
+                progress += 1;
+                this.rakutenQuotesError = `Refreshing daily quotes (${progress}/${refreshCount})…`;
+                this.render();
+                snapshot.fx = await fetchRakutenUsdJpy(this.rakutenApiKey);
+                changed = true;
+                localStorage.setItem(cacheKey, JSON.stringify(snapshot));
+            }
+
+            if (changed) snapshot.updatedAt = new Date().toISOString();
+            this.rakutenQuoteSnapshot = snapshot;
+            this.rakutenQuotesError = null;
+            localStorage.setItem(cacheKey, JSON.stringify(snapshot));
+        } catch (error) {
+            this.rakutenQuotesError = error.message || 'Unable to refresh market data.';
+            console.error('Failed to load Rakuten market data:', error);
+        }
+        this.render();
+    },
+
+    async searchRakutenSymbols() {
+        return searchRakutenSymbols(this, searchRakutenMarketSymbols);
+    },
+
+    setRakutenSearchSelection(index) {
+        this.rakutenSelectedSearchIndex = Number(index);
+    },
+
+    useRakutenSearchResult(target) {
+        useRakutenSearchResult(this, target);
+    },
+
+    saveRakutenApiKey() {
+        const key = document.getElementById('rakutenApiKey').value.trim();
+        if (!key) {
+            this.msg('⚠️ Enter your Alpha Vantage API key first.', true);
+            return;
+        }
+        try {
+            localStorage.setItem('financial-dashboard-rakuten-api-key', key);
+            this.rakutenApiKey = key;
+        } catch (error) {
+            this.msg(`⚠️ Could not save the key in this browser: ${error.message}`, true);
+            return;
+        }
+        this.rakutenQuotesError = null;
+        this.msg('✅ Market-data key saved in this browser only.');
+        this.refreshRakutenQuotes();
+    },
+
+    clearRakutenApiKey() {
+        try {
+            localStorage.removeItem('financial-dashboard-rakuten-api-key');
+        } catch (error) {
+            this.msg(`⚠️ Could not remove the key from this browser: ${error.message}`, true);
+            return;
+        }
+        this.rakutenApiKey = '';
+        this.rakutenQuotesError = 'Add an API key to search tickers and refresh quotes.';
+        this.render();
+        this.msg('Market-data key removed from this browser.');
+    },
+
+    async initializeRakutenScreenshotHoldings() {
+        if (this.rakutenSeedLoading) return;
+        if (!['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) {
+            this.msg('⚠️ Screenshot initialization is only available on localhost.', true);
+            return;
+        }
+        const token = typeof gapi === 'undefined' ? null : gapi.client?.getToken?.();
+        if (!token) {
+            this.msg('⚠️ Connect Google Drive in this browser before initializing the screenshot holdings.', true);
+            return;
+        }
+        if (this.rakutenHoldings.length ||
+            Object.values(this.data).some(month => month.rakuten?.stockTrades?.length)) {
+            this.msg('⚠️ Screenshot initialization is only available before adding any opening holdings or stock trades.', true);
+            return;
+        }
+
+        this.rakutenSeedLoading = true;
+        this.render();
+        try {
+            const seedUrl = new URL('./data/rakuten-holdings-seed.local.json', import.meta.url);
+            const response = await fetch(seedUrl, { cache: 'no-store' });
+            if (!response.ok) {
+                throw new Error(`Private seed file could not be loaded (${response.status}).`);
+            }
+
+            const seed = await response.json();
+            if (!seed || typeof seed !== 'object' || Array.isArray(seed) ||
+                !_isValidIsoDate(seed.asOf) || !Array.isArray(seed.holdings) ||
+                seed.holdings.length === 0) {
+                throw new Error('The private seed file has an invalid format.');
+            }
+
+            const seenSymbols = new Set();
+            const holdings = seed.holdings.map(item => {
+                const symbol = String(item?.symbol || '').trim().toUpperCase();
+                const name = String(item?.name || '').trim();
+                const shares = Number(item?.shares);
+                const averageCostUsd = Number(item?.averageCostUsd);
+                const averageCostJpy = Number(item?.averageCostJpy);
+                if (!/^[A-Z0-9.^-]{1,15}$/.test(symbol) || !name ||
+                    !Number.isFinite(shares) || shares <= 0 ||
+                    !Number.isFinite(averageCostUsd) || averageCostUsd <= 0 ||
+                    !Number.isFinite(averageCostJpy) || averageCostJpy <= 0) {
+                    throw new Error(`Invalid screenshot holding: ${symbol || 'unknown ticker'}.`);
+                }
+                if (seenSymbols.has(symbol)) {
+                    throw new Error(`Duplicate ticker in screenshot seed file: ${symbol}.`);
+                }
+                seenSymbols.add(symbol);
+                return { symbol, name, shares, averageCostUsd, averageCostJpy };
+            });
+
+            this.rakutenHoldings = holdings;
+            this.rakutenHoldingsAsOf = seed.asOf;
+            this._loadRakutenSymbolNames();
+            this.saveData();
+            this.render();
+            this.msg(`✅ Initialized ${holdings.length} screenshot positions as of ${seed.asOf}. Existing Rakuten cash is unchanged; check sync status to confirm Drive saved them.`);
+            if (this.rakutenApiKey) this.refreshRakutenQuotes();
+        } catch (error) {
+            this.msg(`⚠️ Screenshot initialization failed: ${error.message}`, true);
+        } finally {
+            this.rakutenSeedLoading = false;
+            this.render();
+        }
     },
 
     // ── Default categories ────────────────────────────────────
@@ -159,6 +416,8 @@ const app = {
             if (parsed.data)          this.data          = parsed.data;
             if (parsed.categories)    this.categories    = parsed.categories;
             if (parsed.customAccounts) this.customAccounts = parsed.customAccounts;
+            if (Array.isArray(parsed.rakutenHoldings)) this.rakutenHoldings = parsed.rakutenHoldings;
+            if (parsed.rakutenHoldingsAsOf) this.rakutenHoldingsAsOf = parsed.rakutenHoldingsAsOf;
             for (const m in this.data) this.validateMonthStructure(m);
             if (!parsed.isCacheOnly) this.msg('✅ Data loaded from cache');
         } catch {
@@ -174,6 +433,8 @@ const app = {
                 data: this.data,
                 categories: this.categories,
                 customAccounts: this.customAccounts,
+                rakutenHoldings: this.rakutenHoldings,
+                rakutenHoldingsAsOf: this.rakutenHoldingsAsOf,
                 version: '15',
                 lastSaved: new Date().toISOString(),
                 isCacheOnly: true,
@@ -203,6 +464,12 @@ const app = {
     calculateMizuhoBalance()            { return calculateMizuhoBalance(this.data, this.month); },
     calculateYuchoBalance()             { return calculateYuchoBalance(this.data, this.month); },
     calculateStandardBalance(account)   { return calculateStandardBalance(this.data, this.month, account); },
+    calculateStandardBalanceForMonth(month, account) {
+        return calculateStandardBalance(this.data, month, account);
+    },
+    recalculateDependentMonths() {
+        updateDependentMonths(this.data, this.customAccounts);
+    },
 
     calculateMonthlySavings() {
         return calculateMonthlySavings(this.data, this.month, this.customAccounts);
@@ -230,9 +497,15 @@ const app = {
         const d = this.data[this.month];
         if (!d) return;
 
+        const rakutenCash = this.calculateStandardBalance('rakuten');
+        const rakutenPortfolio = this.getRakutenPortfolio();
+        const hasCompleteRakutenValuation = rakutenPortfolio.marketValueJpy !== null;
+        const rakutenBalance = hasCompleteRakutenValuation
+            ? rakutenCash + rakutenPortfolio.marketValueJpy
+            : rakutenCash;
         let total = this.calculateMizuhoBalance() + this.calculateYuchoBalance()
             + this.calculateStandardBalance('slsenfin')
-            + this.calculateStandardBalance('rakuten')
+            + rakutenBalance
             + this.calculateStandardBalance('medfun');
 
         this.customAccounts?.forEach(ca => { total += this.calculateStandardBalance(ca.id); });
@@ -241,7 +514,21 @@ const app = {
         document.getElementById('mizuhoBalance').textContent    = this.fmt(this.calculateMizuhoBalance());
         document.getElementById('yuchoBalance').textContent     = this.fmt(this.calculateYuchoBalance());
         document.getElementById('slsenfinBalance').textContent  = this.fmt(this.calculateStandardBalance('slsenfin'));
-        document.getElementById('rakutenBalance').textContent   = this.fmt(this.calculateStandardBalance('rakuten'));
+        document.getElementById('rakutenBalance').textContent   = this.fmt(rakutenBalance);
+        const rakutenStatus = document.getElementById('rakutenValuationStatus');
+        if (rakutenStatus) {
+            rakutenStatus.textContent = hasCompleteRakutenValuation
+                ? `Stocks included · ${rakutenPortfolio.positions.length} positions`
+                : 'Cash only — stock quotes unavailable';
+        }
+        const assetsNotice = document.getElementById('rakutenAssetsNotice');
+        if (assetsNotice) {
+            const holdingsExist = this.getRakutenHoldings().length > 0;
+            assetsNotice.textContent = holdingsExist && !hasCompleteRakutenValuation
+                ? 'Rakuten stocks are excluded from this total until all daily quotes and USD/JPY rates are available.'
+                : '';
+            assetsNotice.hidden = !assetsNotice.textContent;
+        }
         document.getElementById('medfunBalance').textContent    = this.fmt(this.calculateStandardBalance('medfun'));
 
         this._updateCustomAccountCards();
@@ -301,6 +588,17 @@ const app = {
         this.render();
     },
 
+    setAnnualAnalysisRange() {
+        this.annualAnalysisStart = document.getElementById('analysisStartMonth').value;
+        this.annualAnalysisEnd = document.getElementById('analysisEndMonth').value;
+        this.render();
+    },
+
+    setAnnualAnalysisCategory() {
+        this.annualAnalysisCategory = document.getElementById('analysisCategory').value;
+        this.render();
+    },
+
     switchMonth() {
         this.month = document.getElementById('monthSelect').value;
         if (!this.data[this.month]) {
@@ -336,6 +634,7 @@ const app = {
             'overview':              () => renderOverview(this),
             'monthly-savings':       () => renderMonthlySavings(this),
             'annual-savings':        () => renderAnnualSavings(this),
+            'annual-analysis':       () => renderAnnualAnalysis(this),
             'expense-analysis':      () => renderExpenseAnalysis(this),
             'total-expense-overview':() => renderTotalExpenseOverview(this),
             'annual-expense-overview':()=> renderAnnualExpenseOverview(this),
@@ -367,6 +666,7 @@ const app = {
             ['overview',               '📊 All Accounts Overview'],
             ['monthly-savings',        '💰 Monthly Savings Report'],
             ['annual-savings',         '📈 Annual Savings Report'],
+            ['annual-analysis',        '📊 Annual Financial Analysis'],
             ['total-expense-overview', '💸 Total Expense Overview'],
             ['annual-expense-overview','📊 Annualized Total Expenses'],
             ['expense-analysis',       '📉 Expense Analysis & Insights'],
@@ -431,7 +731,7 @@ const app = {
 
     // ── Export / Import ───────────────────────────────────────
     exportData() {
-        const str      = JSON.stringify({ data: this.data, categories: this.categories, customAccounts: this.customAccounts, version: '15', exportDate: new Date().toISOString() }, null, 2);
+        const str      = JSON.stringify({ data: this.data, categories: this.categories, customAccounts: this.customAccounts, rakutenHoldings: this.rakutenHoldings, rakutenHoldingsAsOf: this.rakutenHoldingsAsOf, version: '15', exportDate: new Date().toISOString() }, null, 2);
         const filename = 'financial-dashboard-backup-' + new Date().toISOString().split('T')[0] + '.json';
         try {
             const url = URL.createObjectURL(new Blob([str], { type: 'application/json' }));
@@ -521,6 +821,11 @@ const app = {
                 if (this._pendingImport.data)          this.data          = this._pendingImport.data;
                 if (this._pendingImport.categories)    this.categories    = this._pendingImport.categories;
                 if (this._pendingImport.customAccounts) this.customAccounts = this._pendingImport.customAccounts;
+                if (Array.isArray(this._pendingImport.rakutenHoldings)) this.rakutenHoldings = this._pendingImport.rakutenHoldings;
+                if (Object.prototype.hasOwnProperty.call(this._pendingImport, 'rakutenHoldingsAsOf')) {
+                    this.rakutenHoldingsAsOf = this._pendingImport.rakutenHoldingsAsOf;
+                }
+                this._loadRakutenSymbolNames();
                 for (const m in this.data) this.validateMonthStructure(m);
                 if (!this.data[this.month]) initializeMonth(this.data, this.month, this.customAccounts);
                 this.render();
@@ -592,6 +897,11 @@ const app = {
     editStandardAccountBalance(acc, v) { editStandardAccountBalance(this, acc, v); },
     closeStandardBalanceEditModal(){ closeStandardBalanceEditModal(this); },
     saveStandardBalanceEdit()      { saveStandardBalanceEdit(this); },
+    populateRakutenOpeningHolding() { populateRakutenOpeningHolding(this); },
+    saveRakutenOpeningHolding()    { saveRakutenOpeningHolding(this); },
+    populateRakutenTradePrice()    { populateRakutenTradePrice(this); },
+    addRakutenTrade()              { addRakutenTrade(this); },
+    deleteRakutenTrade(i)          { deleteRakutenTrade(this, i); },
 
     // Transfers
     openTransferModal()            { openTransferModal(this); },
@@ -625,6 +935,12 @@ const app = {
     confirmDeleteAccount(c)        { confirmDeleteAccount(this, c); },
 };
 
+function _isValidIsoDate(date) {
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const parsedDate = new Date(`${date}T00:00:00Z`);
+    return !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date;
+}
+
 // ── Close modals on backdrop click ───────────────────────────
 window.onclick = e => {
     if (e.target.classList.contains('modal')) e.target.style.display = 'none';
@@ -641,6 +957,7 @@ window.showDriveStatus       = showDriveStatus;
 
 // ── Boot ─────────────────────────────────────────────────────
 app.init();
+app.refreshRakutenQuotes();
 
 // ── Manually init Google APIs after module is ready ──────────
 if (typeof gapi !== 'undefined') gapiLoaded();

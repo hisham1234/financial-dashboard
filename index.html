@@ -24,6 +24,7 @@
     <div class="assets-banner">
         <div class="assets-label">💎 TOTAL ASSETS ACROSS ALL ACCOUNTS</div>
         <div>¥<span id="totalAssets">0</span></div>
+        <div id="rakutenAssetsNotice" hidden style="margin-top:6px;font-size:12px;font-weight:normal;"></div>
     </div>
 
     <!-- ── Top controls ── -->
@@ -88,6 +89,7 @@
         <div class="summary-card" onclick="app.switchToAccount('rakuten')">
             <div class="summary-label">Rakuten Balance</div>
             <div class="summary-value">¥<span id="rakutenBalance">0</span></div>
+            <div id="rakutenValuationStatus" style="font-size:11px;margin-top:4px;opacity:0.85;"></div>
         </div>
         <div class="summary-card" onclick="app.switchToAccount('medfun')">
             <div class="summary-label">7-11 Balance</div>
@@ -305,6 +307,6 @@
 </div>
 
 <!-- App entry point — type="module" enables ES imports -->
-<script type="module" src="js/main.js?v=20260816-1"></script>
+<script type="module" src="js/main.js?v=20261225-ticker-search"></script>
 </body>
 </html>
