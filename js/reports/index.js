@@ -35,8 +35,8 @@ export function renderOverview(app) {
                 ? cashBalance
                 : cashBalance + portfolio.marketValueJpy;
             const detail = portfolio.marketValueJpy === null
-                ? 'Cash only · stock quotes unavailable'
-                : `Includes ¥${Number(Math.round(portfolio.marketValueJpy)).toLocaleString()} in stocks`;
+                ? `Cash ¥${Number(Math.round(cashBalance)).toLocaleString()} · stock quotes unavailable`
+                : `Cash ¥${Number(Math.round(cashBalance)).toLocaleString()} · stocks ¥${Number(Math.round(portfolio.marketValueJpy)).toLocaleString()}`;
             html += _overviewCard(name, balance, detail);
         } else {
             html += _overviewCard(name, cashBalance);

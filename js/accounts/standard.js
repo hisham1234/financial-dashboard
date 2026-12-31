@@ -64,9 +64,14 @@ export function renderStandardAccount(app, account) {
     let html = `<div class="section"><div class="section-title">💼 ${accName}</div>`;
     if (isRakuten) {
         const totalValue = app.calculateRakutenBalance();
+        const portfolio = app.getRakutenPortfolio();
+        const stockValue = portfolio.marketValueJpy === null
+            ? 'Stocks: unavailable'
+            : `Stocks: ¥${app.fmt(portfolio.marketValueJpy)}`;
         html += `<div class="assets-banner" style="margin-bottom:20px;">
             <div class="assets-label">Total Rakuten Value (Cash + Stocks)</div>
             <div>¥${app.fmt(totalValue === null ? balance : totalValue)}</div>
+            <div style="font-size:12px;font-weight:normal;margin-top:5px;">Cash: ¥${app.fmt(balance)} · ${stockValue}</div>
             ${totalValue === null ? '<div style="font-size:12px;font-weight:normal;margin-top:5px;">Cash shown; stock valuation is incomplete until quotes are available.</div>' : ''}
         </div>`;
         html += _renderRakutenPortfolio(app);
@@ -309,8 +314,8 @@ function _renderRakutenPortfolio(app) {
 
     const defaultPrice = snapshot?.quotes?.[tradeSymbol]?.priceUsd || '';
     const defaultFx = snapshot?.fx?.rate || '';
-    html += `<div class="section"><div class="section-title">🔁 Record Stock Trade</div>
-        <p style="font-size:12px;color:#666;margin:8px 0;">Trades move money between Rakuten cash and stocks; they are not recorded as expenses. Enter the executed price and exchange rate from your trade confirmation when available.</p>
+    html += `    <div class="section"><div class="section-title">🔁 Record Stock Trade</div>
+        <p style="font-size:12px;color:#666;margin:8px 0;">Trades move money between Rakuten cash and stocks; they are not recorded as expenses. Cash is grouped into financial months running from the 25th through the 24th, so a trade dated December 28 is counted in January. Enter the executed price and exchange rate from your trade confirmation when available.</p>
         <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;background:#f8f9fa;padding:15px;border-radius:8px;">
             <div><label for="rakutenTradeDate">Date</label><br><input id="rakutenTradeDate" type="date" value="${_todayLocalDate()}" style="padding:8px;"></div>
             <div><label for="rakutenTradeType">Action</label><br><select id="rakutenTradeType" style="padding:8px;"><option value="buy">Buy</option><option value="sell">Sell</option></select></div>
@@ -473,7 +478,7 @@ export function addRakutenTrade(app) {
         return;
     }
 
-    const monthKey = date.slice(0, 7);
+    const monthKey = _rakutenFinancialMonth(date);
     const position = app.getRakutenHoldings(date)
         .find(holding => holding.symbol === symbol);
     if (type === 'sell' && (!position || shares > position.shares)) {
@@ -640,6 +645,14 @@ function _isValidDate(date) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
     const parsedDate = new Date(`${date}T00:00:00Z`);
     return !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date;
+}
+
+function _rakutenFinancialMonth(date) {
+    const year = Number(date.slice(0, 4));
+    const month = Number(date.slice(5, 7));
+    const day = Number(date.slice(8, 10));
+    const monthDate = new Date(Date.UTC(year, month - 1 + (day >= 25 ? 1 : 0), 1));
+    return `${monthDate.getUTCFullYear()}-${String(monthDate.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 function _escapeHtml(value) {

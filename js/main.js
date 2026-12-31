@@ -518,8 +518,8 @@ const app = {
         const rakutenStatus = document.getElementById('rakutenValuationStatus');
         if (rakutenStatus) {
             rakutenStatus.textContent = hasCompleteRakutenValuation
-                ? `Stocks included · ${rakutenPortfolio.positions.length} positions`
-                : 'Cash only — stock quotes unavailable';
+                ? `Cash ¥${this.fmt(rakutenCash)} · Stocks included (${rakutenPortfolio.positions.length} positions)`
+                : `Cash ¥${this.fmt(rakutenCash)} · stock quotes unavailable`;
         }
         const assetsNotice = document.getElementById('rakutenAssetsNotice');
         if (assetsNotice) {
